@@ -1,5 +1,5 @@
-// Source-scan guards over the UI: no HTML-string sinks, relative URLs only (except the two host
-// URLs), no inline script or style in index.html, the host contract's <head> order, no
+// Source-scan guards over the UI: no HTML-string sinks, relative URLs only (the two host URLs
+// included), no inline script or style in index.html, the host contract's <head> order, no
 // parent-page scripting, and no shipped source maps.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
@@ -26,21 +26,18 @@ test('the UI has no HTML-string sinks, eval, hash writes, window.parent or cc st
   for (const [n, src] of files) assert.equal(banned.test(src), false, `${n}: ${src.match(banned)?.[0]}`);
 });
 
-// Invariant: every URL is relative (cc mounts the page under /plugins/code-hindsight/), except the two host URLs.
-test('the UI uses no root-relative URLs besides the host bridge and theme', () => {
+// Invariant: every URL is relative (cc mounts the page under /plugins/<id>/, so a root-absolute URL escapes the prefix).
+test('the UI uses no root-relative URLs', () => {
   const rootRel = /(?:src|href)\s*=\s*["'`{]\s*["'`]?\/(?!\/)|['"`]\/-\/api|fetch\(\s*['"`]\/|api(?:<[^>]*>)?\(\s*['"`]\//g;
   for (const [n, src] of files) {
-    for (const m of src.matchAll(rootRel)) {
-      const at = src.slice(m.index, m.index + 40);
-      assert.ok(n === 'index.html' && /^(src="\/pluginBridge\.js"|href="\/pluginTheme\.css")/.test(at), `${n}: ${at}`);
-    }
+    for (const m of src.matchAll(rootRel)) assert.fail(`${n}: ${src.slice(m.index, m.index + 40)}`);
   }
 });
 
 test('index.html: bridge first and blocking, then the theme, theme-init, the module entry; no inline script or style', () => {
   const tags = [...html.matchAll(/<(script|link)\b([^>]*)>/g)].map((m) => ({ tag: m[1], attrs: m[2] }));
   const order = tags.filter((t) => t.tag === 'script' || /rel="stylesheet"/.test(t.attrs)).map((t) => t.attrs.match(/(?:src|href)="([^"]+)"/)[1]);
-  assert.deepEqual(order, ['/pluginBridge.js', '/pluginTheme.css', 'theme-init.js', './src/main.tsx']);
+  assert.deepEqual(order, ['../../pluginBridge.js', '../../pluginTheme.css', 'theme-init.js', './src/main.tsx']);
   assert.doesNotMatch(tags[0].attrs, /\b(?:defer|async|type="module")\b/);
   assert.equal(/<script(?![^>]*\bsrc=)[^>]*>/.test(html), false, 'inline <script>');
   assert.equal(/<style[\s>]|\sstyle\s*=/.test(html), false, 'inline style');
