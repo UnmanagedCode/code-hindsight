@@ -13,7 +13,7 @@ test('the manifest id is the one the CP image is built for; the frontend sits at
   assert.equal(`/plugins/${manifest.id}`, BASE_PATH);
   assert.equal(manifest.pluginApi, 1);
   assert.equal(manifest.backend.start, 'node server.js');
-  assert.deepEqual(manifest.frontend, { path: '/', navLabel: 'Code Hindsight' });
+  assert.deepEqual(manifest.frontend, { path: '/', navLabel: 'Hindsight', category: 'Agents & messages', icon: 'brain' });
   assert.equal(manifest.name, 'Code Hindsight');
 });
 
