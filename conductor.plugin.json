@@ -4,7 +4,7 @@
   "version": "0.1.0",
   "pluginApi": 1,
   "backend": { "start": "node server.js", "healthPath": "/-/api/health" },
-  "frontend": { "path": "/", "navLabel": "Code Hindsight" },
+  "frontend": { "path": "/", "navLabel": "Hindsight", "category": "Agents & messages", "icon": "brain" },
   "claudePlugin": "claude",
   "mcp": {
     "endpoint": "/-/mcp",
