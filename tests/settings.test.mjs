@@ -91,11 +91,11 @@ test('generated keys are created once and stay stable; user keys are write-only'
   assert.notEqual(a.apiKey, a.cpAccessKey);
   const again = createSecretsStore(r.dataDir);
   assert.equal(again.get().apiKey, a.apiKey);
-  assert.deepEqual(again.has(), { llmApiKey: false, embeddingsApiKey: false });
-  again.setUserSecrets({ llmApiKey: 'sk-1', embeddingsApiKey: 'sk-2' });
-  assert.deepEqual(again.has(), { llmApiKey: true, embeddingsApiKey: true });
+  assert.deepEqual(again.has(), { llmApiKey: false, embeddingsApiKey: false, rerankerApiKey: false });
+  again.setUserSecrets({ llmApiKey: 'sk-1', embeddingsApiKey: 'sk-2', rerankerApiKey: 'sk-3' });
+  assert.deepEqual(again.has(), { llmApiKey: true, embeddingsApiKey: true, rerankerApiKey: true });
   again.setUserSecrets({ llmApiKey: null });
-  assert.deepEqual(createSecretsStore(r.dataDir).has(), { llmApiKey: false, embeddingsApiKey: true });
+  assert.deepEqual(createSecretsStore(r.dataDir).has(), { llmApiKey: false, embeddingsApiKey: true, rerankerApiKey: true });
   assert.equal(createSecretsStore(r.dataDir).get().apiKey, a.apiKey, 'clearing a user key keeps the generated ones');
   assert.equal(path.basename(again.file), 'secrets.json');
 });
@@ -152,4 +152,42 @@ test('GPU1: compute defaults to cpu, takes cpu or gpu, and gpu needs the full im
   fs.mkdirSync(r.dataDir, { recursive: true });
   fs.writeFileSync(path.join(r.dataDir, 'settings.json'), JSON.stringify({ variant: 'full', llm: { mode: 'none' } }));
   assert.equal(createSettingsStore(r.dataDir).get().compute, 'cpu');
+});
+
+const external = {
+  cohere: { provider: 'cohere', model: 'rerank-v3.5', baseUrl: null },
+  'litellm-sdk': { provider: 'litellm-sdk', model: 'voyage/rerank-2.5', baseUrl: null },
+  tei: { provider: 'tei', model: null, baseUrl: 'http://tei.example:8080' },
+};
+
+test('each external reranker requires its own fields, by field and code', () => {
+  const refused = (reranker, has) => validateSettings(withChanges({ reranker }), has).errors.map((e) => [e.field, e.code]);
+  for (const provider of ['cohere', 'litellm-sdk']) {
+    assert.deepEqual(refused({ provider }), [['reranker.model', undefined], ['reranker.key', 'RERANKER_NEEDS_KEY']], provider);
+    assert.deepEqual(refused(external[provider], { rerankerApiKey: true }), [], `${provider}: the URL is optional`);
+  }
+  assert.deepEqual(refused({ provider: 'tei' }), [['reranker.baseUrl', undefined]], 'tei takes no model and no key');
+  assert.deepEqual(refused(external.tei), []);
+  for (const provider of Object.keys(external)) {
+    assert.deepEqual(refused({ ...external[provider], baseUrl: 'ftp://x' }, { rerankerApiKey: true }), [['reranker.baseUrl', undefined]], provider);
+  }
+});
+
+test('slim accepts every external reranker; GPU compute does not count one as a local model', () => {
+  const emb = { provider: 'openai', model: 'm' };
+  const has = { embeddingsApiKey: true, rerankerApiKey: true };
+  for (const reranker of Object.values(external)) {
+    assert.deepEqual(validateSettings(withChanges({ variant: 'slim', embeddings: emb, reranker }), has).errors, [], reranker.provider);
+    assert.deepEqual(validateSettings(withChanges({ compute: 'gpu', embeddings: emb, reranker }), has).errors.map((e) => e.code), ['GPU_NEEDS_LOCAL_MODEL'], reranker.provider);
+    assert.deepEqual(validateSettings(withChanges({ compute: 'gpu', reranker }), has).errors, [], `${reranker.provider}: local embeddings alone are enough`);
+  }
+});
+
+test('a settings file with only a reranker provider loads with no model or URL, and validates', (t) => {
+  const r = mkRoot(t);
+  fs.mkdirSync(r.dataDir, { recursive: true });
+  fs.writeFileSync(path.join(r.dataDir, 'settings.json'), JSON.stringify({ reranker: { provider: 'rrf' } }));
+  const got = createSettingsStore(r.dataDir).get();
+  assert.deepEqual(got.reranker, { provider: 'rrf', model: null, baseUrl: null });
+  assert.deepEqual(validateSettings(got).errors, []);
 });

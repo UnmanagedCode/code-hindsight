@@ -12,7 +12,13 @@ export const LLM_MODES = Object.freeze(['none', 'manual', 'cc-backend']);
 /** Upper bound for `llm.maxConcurrent` (Hindsight's own default is lower). */
 export const LLM_MAX_CONCURRENT_MAX = 256;
 export const EMBEDDINGS_PROVIDERS = Object.freeze(['local', 'openai']);
-export const RERANKER_PROVIDERS = Object.freeze(['local', 'rrf']);
+/** External rerankers and the fields each takes. */
+export const REMOTE_RERANKERS = Object.freeze({
+  cohere: Object.freeze({ model: true, baseUrl: 'optional', key: true }),
+  'litellm-sdk': Object.freeze({ model: true, baseUrl: 'optional', key: true }),
+  tei: Object.freeze({ model: false, baseUrl: 'required', key: false }),
+});
+export const RERANKER_PROVIDERS = Object.freeze(['local', 'rrf', ...Object.keys(REMOTE_RERANKERS)]);
 /** Providers the slim image cannot run: it ships no local models (measured: the API exits at start). */
 export const SLIM_REFUSED = Object.freeze({ embeddings: Object.freeze(['local']), reranker: Object.freeze(['local']) });
 
@@ -23,7 +29,7 @@ export const DEFAULT_SETTINGS = Object.freeze({
   network: { bindAddress: null, apiPort: 18888, cpPort: 19999, relayPort: 18434 },
   llm: { mode: 'none', provider: null, model: null, baseUrl: null, backendId: null, maxConcurrent: null },
   embeddings: { provider: 'local', model: null, baseUrl: null },
-  reranker: { provider: 'local' },
+  reranker: { provider: 'local', model: null, baseUrl: null },
 });
 
 const SHAPE = {
@@ -33,7 +39,7 @@ const SHAPE = {
   network: ['bindAddress', 'apiPort', 'cpPort', 'relayPort'],
   llm: ['mode', 'provider', 'model', 'baseUrl', 'backendId', 'maxConcurrent'],
   embeddings: ['provider', 'model', 'baseUrl'],
-  reranker: ['provider'],
+  reranker: ['provider', 'model', 'baseUrl'],
 };
 
 const clone = (o) => JSON.parse(JSON.stringify(o));
@@ -48,7 +54,7 @@ const isHttpUrl = (v) => {
 /**
  * Normalize and validate a full settings object.
  * @param {unknown} input
- * @param {{embeddingsApiKey?: boolean}} [has] which write-only secrets are set (after the request)
+ * @param {{embeddingsApiKey?: boolean, rerankerApiKey?: boolean}} [has] which write-only secrets are set (after the request)
  * @returns {{settings: object, errors: {field: string, code?: string, message: string}[]}}
  */
 export function validateSettings(input, has = {}) {
@@ -101,7 +107,13 @@ export function validateSettings(input, has = {}) {
   if (!EMBEDDINGS_PROVIDERS.includes(e.provider)) err('embeddings.provider', `must be one of ${EMBEDDINGS_PROVIDERS.join(', ')}`);
   if (e.provider === 'openai' && !nonEmpty(e.model)) err('embeddings.model', 'is required');
   if (e.baseUrl !== null && !isHttpUrl(e.baseUrl)) err('embeddings.baseUrl', 'must be an http(s) URL, or empty');
-  if (!RERANKER_PROVIDERS.includes(settings.reranker.provider)) err('reranker.provider', `must be one of ${RERANKER_PROVIDERS.join(', ')}`);
+  const r = settings.reranker;
+  if (!RERANKER_PROVIDERS.includes(r.provider)) err('reranker.provider', `must be one of ${RERANKER_PROVIDERS.join(', ')}`);
+  const remote = Object.hasOwn(REMOTE_RERANKERS, r.provider) ? REMOTE_RERANKERS[r.provider] : null;
+  if (remote?.model && !nonEmpty(r.model)) err('reranker.model', 'is required');
+  if (remote?.baseUrl === 'required' && r.baseUrl === null) err('reranker.baseUrl', 'is required');
+  if (r.baseUrl !== null && !isHttpUrl(r.baseUrl)) err('reranker.baseUrl', 'must be an http(s) URL, or empty');
+  if (remote?.key && !has.rerankerApiKey) err('reranker.key', 'this reranker needs its own API key', 'RERANKER_NEEDS_KEY');
 
   // Without a key of its own, Hindsight falls back to the LLM key for remote embeddings.
   if (e.provider !== 'local' && !has.embeddingsApiKey) err('embeddings.key', 'remote embeddings need their own API key', 'EMBEDDINGS_NEEDS_KEY');
@@ -123,9 +135,13 @@ export function validateSettings(input, has = {}) {
 
 /** The settings each user key is bound to: changing them without resending the key clears it. */
 export function keyEndpoints(settings) {
+  const r = settings.reranker;
+  // LiteLLM sends the key to the service the model's prefix names, so the prefix is part of the endpoint.
+  const service = r.provider === 'litellm-sdk' ? String(r.model ?? '').split('/')[0] : null;
   return {
     llmApiKey: JSON.stringify([settings.llm.mode, settings.llm.provider, settings.llm.baseUrl]),
     embeddingsApiKey: JSON.stringify([settings.embeddings.provider, settings.embeddings.baseUrl]),
+    rerankerApiKey: JSON.stringify([r.provider, r.baseUrl, service]),
   };
 }
 

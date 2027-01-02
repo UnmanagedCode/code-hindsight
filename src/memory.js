@@ -95,7 +95,7 @@ export function createMemory({ scopes, cc, hindsight, cursors, activity, limits 
   async function recallBanks(banks, query, signal) {
     return Promise.all(banks.map(async ({ bank }) => {
       const t = clock();
-      try { return { bank, results: await hindsight.recall(bank, query, { signal }), ms: since(t) }; } catch (error) { return { bank, error, ms: since(t) }; }
+      try { return { bank, ...(await hindsight.recall(bank, query, { signal })), ms: since(t) }; } catch (error) { return { bank, error, ms: since(t) }; }
     }));
   }
 
@@ -104,6 +104,14 @@ export function createMemory({ scopes, cc, hindsight, cursors, activity, limits 
     const perBank = await timed(spans, 'hindsightMs', () => recallBanks(banks, query, signal));
     const timing = { ...snapshot(t0, spans), banks: perBank.map((b) => ({ bank: b.bank, ms: b.ms, ...(b.error ? { code: b.error.code ?? 'INTERNAL' } : {}) })) };
     return { perBank, timing };
+  }
+
+  /** The summary entry's warning fields when the external reranker did not score some bank's results. */
+  function rerankerWarning(perBank) {
+    const banks = perBank.filter((b) => b.rerankerFellBack).map((b) => b.bank);
+    if (!banks.length) return {};
+    const e = new AppError('RERANKER_FALLBACK', { banks });
+    return { code: e.code, message: e.message };
   }
 
   /** The injected block for results already fetched; null when nothing fits or is new. */
@@ -346,7 +354,7 @@ export function createMemory({ scopes, cc, hindsight, cursors, activity, limits 
         const { perBank, timing } = await recallTimed(m.recall, prompt, signal, t0, spans);
         for (const b of perBank) if (b.error) fail('recall', session, sessionId, b.error, { banks: [b.bank], durationMs: b.ms, timing });
         const out = formatContext(perBank, injected.get(sessionId));
-        activity.add({ event: 'recall', outcome: 'ok', sessionId, ...ctx(session), banks: perBank.filter((b) => b.results).map((b) => b.bank), count: out?.count ?? 0, durationMs: timing.totalMs, timing });
+        activity.add({ event: 'recall', outcome: 'ok', sessionId, ...ctx(session), banks: perBank.filter((b) => b.results).map((b) => b.bank), count: out?.count ?? 0, ...rerankerWarning(perBank), durationMs: timing.totalMs, timing });
         return { context: out?.context ?? null, commit: () => { if (out) markInjected(sessionId, out.ids); } };
       } catch (e) {
         fail('recall', null, sessionId, e, took(t0, spans));
@@ -419,7 +427,7 @@ export function createMemory({ scopes, cc, hindsight, cursors, activity, limits 
       for (const b of perBank) if (b.error) fail('mcp-recall', session, sessionId, b.error, { banks: [b.bank], durationMs: b.ms, timing });
       if (perBank.every((b) => b.error)) throw perBank[0].error;
       const out = formatContext(perBank, null);
-      activity.add({ event: 'mcp-recall', outcome: 'ok', sessionId, ...ctx(session), banks: perBank.filter((b) => b.results).map((b) => b.bank), count: out?.count ?? 0, durationMs: timing.totalMs, timing });
+      activity.add({ event: 'mcp-recall', outcome: 'ok', sessionId, ...ctx(session), banks: perBank.filter((b) => b.results).map((b) => b.bank), count: out?.count ?? 0, ...rerankerWarning(perBank), durationMs: timing.totalMs, timing });
       return out?.context ?? 'No matching memories.';
     },
 

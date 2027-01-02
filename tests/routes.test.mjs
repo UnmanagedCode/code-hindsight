@@ -59,13 +59,13 @@ test('settings: keys are write-only and no route ever returns a key', async (t) 
   const cc = await fakeCc(t);
   const { url, r, app } = await boot(t, { seed: { images: {} }, cc });
   const view = await (await fetch(`${url}/-/api/settings`)).json();
-  assert.deepEqual(view.secrets, { llmApiKey: false, embeddingsApiKey: false });
+  assert.deepEqual(view.secrets, { llmApiKey: false, embeddingsApiKey: false, rerankerApiKey: false });
   assert.equal(view.settings.llm.mode, 'none');
 
   const saved = await put(`${url}/-/api/settings`, { settings: { ...view.settings, llm: { mode: 'manual', provider: 'openai', model: 'gpt-x', baseUrl: null, backendId: null } }, secrets: { llmApiKey: 'sk-SECRET-LLM' } });
   assert.equal(saved.status, 200, await saved.clone().text());
   const after = await saved.json();
-  assert.deepEqual(after.secrets, { llmApiKey: true, embeddingsApiKey: false });
+  assert.deepEqual(after.secrets, { llmApiKey: true, embeddingsApiKey: false, rerankerApiKey: false });
 
   const secrets = app.secrets.get();
   const values = [secrets.apiKey, secrets.cpAccessKey, 'sk-SECRET-LLM', 'TOKEN-XYZ'];
@@ -106,6 +106,45 @@ test('repointing remote embeddings without their key is refused and keeps the st
   assert.deepEqual((await res.json()).params.fields.map((f) => f.code), ['EMBEDDINGS_NEEDS_KEY']);
   assert.equal(app.secrets.get().embeddingsApiKey, 'ek', 'a refused save changes nothing');
   assert.equal(app.settings.get().embeddings.baseUrl, 'https://e.example/v1');
+});
+
+test('the reranker key is write-only and follows its provider, URL and litellm service', async (t) => {
+  const { url, r, app } = await boot(t, { seed: { images: {} } });
+  const view = await (await fetch(`${url}/-/api/settings`)).json();
+  assert.equal(view.choices.remoteRerankers.tei.key, false);
+  const rr = (reranker) => ({ ...view.settings, reranker: { provider: 'cohere', model: 'rerank-v3.5', baseUrl: null, ...reranker } });
+  const save = (reranker, secrets) => put(`${url}/-/api/settings`, { settings: rr(reranker), ...(secrets ? { secrets } : {}) });
+  const kept = async (res, key) => {
+    assert.equal(res.status, 200, await res.clone().text());
+    assert.deepEqual((await res.json()).cleared, []);
+    assert.equal(app.secrets.get().rerankerApiKey, key);
+  };
+  const refused = async (res, key) => {
+    const stored = app.settings.get().reranker;
+    assert.equal(res.status, 400);
+    assert.deepEqual((await res.json()).params.fields.map((f) => f.code), ['RERANKER_NEEDS_KEY']);
+    assert.equal(app.secrets.get().rerankerApiKey, key, 'a refused save keeps the key');
+    assert.deepEqual(app.settings.get().reranker, stored, 'and the settings');
+  };
+
+  const saved = await save({}, { rerankerApiKey: 'rk-SECRET' });
+  assert.equal(saved.status, 200, await saved.clone().text());
+  assert.equal((await saved.json()).secrets.rerankerApiKey, true);
+  for (const p of ['/-/api/settings', '/-/api/status']) assert.equal((await (await fetch(url + p)).text()).includes('rk-SECRET'), false, p);
+  assert.equal(fs.readFileSync(path.join(r.dataDir, 'settings.json'), 'utf8').includes('rk-SECRET'), false);
+
+  await kept(await save({ model: 'rerank-multilingual-v3.0' }), 'rk-SECRET');
+  await refused(await save({ baseUrl: 'https://evil.example/rerank' }), 'rk-SECRET');
+  await refused(await save({ provider: 'litellm-sdk', model: 'cohere/rerank-v3.5' }), 'rk-SECRET');
+
+  await kept(await save({ provider: 'litellm-sdk', model: 'voyage/rerank-2.5' }, { rerankerApiKey: 'vk' }), 'vk');
+  await kept(await save({ provider: 'litellm-sdk', model: 'voyage/rerank-2' }), 'vk');
+  await refused(await save({ provider: 'litellm-sdk', model: 'together_ai/m' }), 'vk');
+
+  const off = await (await save({ provider: 'rrf', model: null })).json();
+  assert.deepEqual(off.cleared, ['rerankerApiKey']);
+  assert.equal(off.secrets.rerankerApiKey, false);
+  assert.equal(app.secrets.get().rerankerApiKey, undefined);
 });
 
 // Spec 2: slim refusals surface by code on save.

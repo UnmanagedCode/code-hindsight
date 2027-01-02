@@ -40,7 +40,7 @@ function rig(t, scopes) {
   const clock = { t: 1000 };
   const ports = { session: port(), workspace: port(), recall: port(), retain: port() };
   const cc = { resolveSession: ports.session.fn, workspaceOf: ports.workspace.fn };
-  const hindsight = { isReady: () => true, recall: (bank) => ports.recall.fn(bank), retain: (...a) => ports.retain.fn(...a) };
+  const hindsight = { isReady: () => true, recall: async (bank) => ({ results: await ports.recall.fn(bank), rerankerFellBack: false }), retain: (...a) => ports.retain.fn(...a) };
   const activity = createActivityLog({ dataDir: r.dataDir, log: () => {} });
   const cursors = createRetainCursors(r.dataDir);
   const memory = createMemory({ scopes: { get: () => v.scopes }, cc, hindsight, cursors, activity, clock: () => clock.t });

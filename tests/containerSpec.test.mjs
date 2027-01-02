@@ -3,6 +3,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { apiSpec, cpSpec, relaySpec, embeddingsEnv, resourceNames, ownerId } from '../src/containerSpec.js';
+import { MEMORY_LIMITS } from '../src/memory.js';
 import { DEFAULT_SETTINGS } from '../src/settings.js';
 import { LABELS, RELAY_TARGETS } from '../src/pins.js';
 import { API_ID } from './helpers.mjs';
@@ -157,4 +158,52 @@ test('LB9: relaySpec alias and RELAY_API_PORT follow the target; the spec hash d
   assert.equal(loop.env.RELAY_API_PORT, String(RELAY_TARGETS['anthropic-loopback'].apiPort));
   assert.notEqual(ollama.hash, loop.hash);
   assert.deepEqual(Object.keys(loop.env).sort(), ['RELAY_API_PORT', 'RELAY_KEY', 'RELAY_MAX_WAITING', 'RELAY_TUNNEL_PORT']);
+});
+
+const withReranker = (reranker) => ({ ...DEFAULT_SETTINGS, reranker: { model: null, baseUrl: null, ...reranker } });
+const rerankerEnv = (reranker, secrets = { rerankerApiKey: 'rk' }) => {
+  const { HINDSIGHT_API_EMBEDDINGS_PROVIDER: _embeddings, ...env } = embeddingsEnv(withReranker(reranker), secrets);
+  return env;
+};
+const fallback = { HINDSIGHT_API_RERANKER_1_PROVIDER: 'rrf', HINDSIGHT_API_RECALL_TRACE_RERANKER_PROVIDER: 'true' };
+
+// An unchanged env is an unchanged spec hash: existing containers are adopted, not recreated.
+test('local and rrf send only the two provider variables, whatever else is stored', () => {
+  for (const provider of ['local', 'rrf']) {
+    assert.deepEqual(embeddingsEnv(withReranker({ provider, model: 'left/over', baseUrl: 'https://left.example' }), { rerankerApiKey: 'rk' }),
+      { HINDSIGHT_API_EMBEDDINGS_PROVIDER: 'local', HINDSIGHT_API_RERANKER_PROVIDER: provider });
+  }
+});
+
+test('an external reranker sends its own variables, the rrf fallback and the recall trace', () => {
+  assert.deepEqual(rerankerEnv({ provider: 'cohere', model: 'rerank-v3.5' }), {
+    HINDSIGHT_API_RERANKER_PROVIDER: 'cohere',
+    HINDSIGHT_API_RERANKER_COHERE_API_KEY: 'rk',
+    HINDSIGHT_API_RERANKER_COHERE_MODEL: 'rerank-v3.5',
+    HINDSIGHT_API_RERANKER_COHERE_TIMEOUT: '20',
+    ...fallback,
+  });
+  assert.equal(rerankerEnv({ provider: 'cohere', model: 'm', baseUrl: 'https://api.jina.ai/v1/rerank' }).HINDSIGHT_API_RERANKER_COHERE_BASE_URL, 'https://api.jina.ai/v1/rerank');
+  assert.deepEqual(rerankerEnv({ provider: 'litellm-sdk', model: 'voyage/rerank-2.5' }), {
+    HINDSIGHT_API_RERANKER_PROVIDER: 'litellm-sdk',
+    HINDSIGHT_API_RERANKER_LITELLM_SDK_API_KEY: 'rk',
+    HINDSIGHT_API_RERANKER_LITELLM_SDK_MODEL: 'voyage/rerank-2.5',
+    ...fallback,
+  });
+  assert.equal(rerankerEnv({ provider: 'litellm-sdk', model: 'voyage/m', baseUrl: 'https://v.example/v1' }).HINDSIGHT_API_RERANKER_LITELLM_SDK_API_BASE, 'https://v.example/v1');
+  assert.deepEqual(rerankerEnv({ provider: 'tei', model: 'left-over', baseUrl: 'http://tei:8080' }), {
+    HINDSIGHT_API_RERANKER_PROVIDER: 'tei',
+    HINDSIGHT_API_RERANKER_TEI_URL: 'http://tei:8080',
+    HINDSIGHT_API_RERANKER_TEI_HTTP_TIMEOUT: '10',
+    ...fallback,
+  });
+});
+
+// The fallback only happens once the external call has failed, so the worst-case wait must fit.
+test('the reranker timeouts end inside the plugin\'s recall deadline', () => {
+  const cohere = Number(rerankerEnv({ provider: 'cohere', model: 'm' }).HINDSIGHT_API_RERANKER_COHERE_TIMEOUT);
+  const tei = Number(rerankerEnv({ provider: 'tei', baseUrl: 'http://tei:8080' }).HINDSIGHT_API_RERANKER_TEI_HTTP_TIMEOUT);
+  assert.ok(cohere * 1000 < MEMORY_LIMITS.recallDeadlineMs);
+  // Upstream's TEI client: 4 attempts, with 0.5 + 1 + 2 s of backoff between them.
+  assert.ok((4 * tei + 3.5) * 1000 < MEMORY_LIMITS.recallDeadlineMs);
 });

@@ -36,7 +36,7 @@ Saved with **Save**; **Apply & restart** saves and reconciles the containers to 
 
 | Setting | Default | Notes |
 |---|---|---|
-| Image | `full` | `slim` has no local models: refused (`SLIM_NEEDS_REMOTE_EMBEDDINGS`, `SLIM_NEEDS_RERANKER`) until embeddings are remote **with a key of their own** (`EMBEDDINGS_NEEDS_KEY` otherwise) and the reranker is `rrf` |
+| Image | `full` | `slim` has no local models: refused (`SLIM_NEEDS_REMOTE_EMBEDDINGS`, `SLIM_NEEDS_RERANKER`) until embeddings are remote **with a key of their own** (`EMBEDDINGS_NEEDS_KEY` otherwise) and the reranker is `rrf` or an [external one](#external-rerankers) |
 | Compute | CPU | where the local embedding and reranker models run. **GPU (NVIDIA)** runs the API from the GPU image (`API_GPU_IMAGE` in `src/pins.js`, built once on Images & data) with every host GPU (`--gpus all`). Needs the NVIDIA driver and the NVIDIA Container Toolkit on the Docker host, the full image (`GPU_NEEDS_FULL`), and local embeddings or the local reranker (`GPU_NEEDS_LOCAL_MODEL`). Applying recreates the API container, and the relay container while a backend is linked through it (it runs from the API image); the control-plane container, the data volume and its memories stay. See [GPU compute](#gpu-compute) |
 | Use `sudo -n docker` when docker is refused | on | sudo docker is root on the host |
 | Bind address | automatic | the Docker host's address the API and control-plane ports (and the relay port, while a backend is linked through the relay) are published on; automatic = the container's default gateway when cc runs in a container, else `127.0.0.1`. An unspecified (`0.x`), multicast, reserved or broadcast address is refused |
@@ -45,15 +45,30 @@ Saved with **Save**; **Apply & restart** saves and reconciles the containers to 
 | LLM mode | None | **None**: memories are stored as chunks; reflect and observations are unavailable. **Manual**: provider, model, base URL, API key. **Linked to a cc backend**: pick one of cc's Anthropic-compatible backends (a loopback one runs through the relay), or cc's Ollama backend, and a model |
 | Max parallel LLM requests | empty | every mode except None: caps the API's concurrent LLM calls (`HINDSIGHT_API_LLM_MAX_CONCURRENT`; empty = Hindsight's own default); a whole number up to `LLM_MAX_CONCURRENT_MAX` in `src/settings.js`. Hindsight recommends 1 for a local Ollama model |
 | Embeddings | local | `local` (full image) or `openai` (any OpenAI-compatible endpoint: model, base URL, and a key of its own — refused `EMBEDDINGS_NEEDS_KEY` without one, so the LLM key is never sent there) |
-| Reranker | local | `local` (full image) or `rrf` (no model) |
+| Reranker | local | `local` (full image), `rrf` (no model), or an external service: `cohere`, `litellm-sdk`, `tei` (see [External rerankers](#external-rerankers)) |
 
 - **Keys are write-only.** A stored key is never shown: the field says a key is stored; type a new one to replace it or tick **Remove the stored key**.
-- **A key follows its endpoint.** Saving a different LLM mode, provider or base URL — or a different embeddings provider or base URL — without typing the key again removes the stored key (the save message says so), so a repointed endpoint never receives it.
+- **A key follows its endpoint.** Saving a different LLM mode, provider or base URL — a different embeddings provider or base URL, or a different reranker provider, URL or `litellm-sdk` service (the model's part before `/`) — without typing the key again removes the stored key (the save message says so), so a repointed endpoint never receives it.
 - **cc-backend link.** Backends whose URL is loopback (`127.0.0.0/8` in any literal spelling, `localhost`, `::1`, IPv4-mapped loopback) are offered as "(<host>, via relay)": the plugin reaches that endpoint in cc's container for the API and injects the backend's token itself (it never enters a container). Best-effort: literal addresses and `localhost`; a host name that resolves to loopback is not recognised, is linked directly and fails in the container. A loopback URL over `https` is listed but disabled ("loopback over https, not relayed"). Backends without `ANTHROPIC_BASE_URL` plus `ANTHROPIC_AUTH_TOKEN` or `ANTHROPIC_API_KEY` are disabled too. The URL and token are read from cc and never stored by the plugin: a direct row's are read each time the API container is created; a loopback row's on every Start/Restart (its token is held only by the plugin, so a changed token does not recreate the API container and raises no **Apply & restart**).
 - **Models of an Anthropic-compatible backend.** The picker lists cc's models for the backend with Claude Code's launch tag (a trailing `[…]`, such as `[1m]`) removed, then the concrete `ANTHROPIC_DEFAULT_{OPUS,SONNET,HAIKU}_MODEL` values of the row. A row with no concrete model value (absent, or a `{model}` placeholder) also offers **Other… (type a model id)**, which reveals a text input; the id is saved as typed. A backend with no listed models shows a plain text input.
 - **Loopback privacy note.** Choosing a loopback backend shows an alert: it is a local endpoint in cc's container, and retained, imported and recall text goes wherever that endpoint routes it, possibly a cloud provider under its own account.
 - **Ollama backend.** A cc backend whose launch command starts with `ollama` is offered as "(cc's Ollama daemon, via relay)", whatever its id. Its models are grouped **Configured in cc** and **Other models on the daemon**, each marked (cloud) or (local). A model counts as local only when the daemon lists it without `remote_host`; anything else, including every model while the daemon is unreachable, counts as cloud. A cloud model, or a model the daemon does not list (typed in), shows a warning: retained, imported and recall text is sent through cc's Ollama daemon to ollama.com under its signed-in account. Picking it starts a relay container; see [README → Trust model](../README.md#trust-model).
 - **Changing embeddings on existing memories is refused** (`EMBEDDINGS_CHANGED`): revert, or delete the data volume first.
+
+### External rerankers
+
+| Provider | For | Model | URL | Key |
+|---|---|---|---|---|
+| `cohere` | Cohere, or any endpoint speaking Cohere's rerank format (Jina, OpenRouter, vLLM, …) | required | optional (empty = Cohere); otherwise the **full** rerank URL, used as is, e.g. `https://api.jina.ai/v1/rerank` | required |
+| `litellm-sdk` | services with another format, chiefly Voyage (`voyage/rerank-2.5`) | required, `<service>/<model>` | optional API base | required |
+| `tei` | a self-hosted Hugging Face Text Embeddings Inference server | none (the server decides) | required: the server's base URL, as seen from the API container (`localhost` is that container) | none (Hindsight sends none) |
+
+- **Voyage needs `litellm-sdk`.** Through `cohere` its answers are read as all zeros, with no error and no warning.
+- **A key is required** by `cohere` and `litellm-sdk` (`RERANKER_NEEDS_KEY`). For a server that checks none, enter any value.
+- **What is sent:** the recall query (the prompt, or the recall tool's query) and the text of the candidate memories go to the external service.
+- **A wrong key, model or URL does not stop Hindsight from starting; it shows as `RERANKER_FALLBACK` in Activity at the next recall that returns results.** Status does not show it. The reason is in the API container's log: `docker logs code-hindsight-api 2>&1 | grep "Reranker member"`.
+- **Fallback.** When the external call fails (refused, unreachable, too slow), Hindsight ranks that recall with `rrf` and the session still gets its memories; it tries the service again shortly after. The plugin limits how long Hindsight waits for `cohere` and `tei` (`COHERE_TIMEOUT_S`, `TEI_HTTP_TIMEOUT_S` in `src/containerSpec.js`), so a server slower than that counts as failed.
+- **A hanging `litellm-sdk` endpoint does not fall back:** it ignores its timeout, so the recall ends as `RECALL_FAILED` at the plugin's deadline.
 
 ## Memory
 
@@ -106,7 +121,7 @@ A scope is `{name, match: {projects?, workspaces?, sessions?, stages?}, bank, ac
   - **List input (Projects, Workspaces, Stages):** one input shared by the three fields: chips, a text entry with a suggestion list under it, and an **Add** button. Suggestions come from cc (projects with their workspace or "no workspace", plus an always-present `.conduct` hint "conductor sessions" because cc never lists it, workspaces with their project count, stages with their playbooks); typing filters by name or hint, case-insensitively, and values already added are not offered. Suggestions never restrict: Enter adds the typed text as is (so globs such as `code-*` and `CC-*` work) unless an arrow key chose an option; clicking an option adds it; Escape closes the list; text left in the input is added when it loses focus. A literal name cc does not list is marked "unknown to cc" and kept, except `.conduct`, which is never marked.
   - **cc unreadable:** when cc's lists cannot be read there are no suggestions and a warning says to type the names; typing and **Save** work as usual.
 - **Import past sessions:** see [below](#import-past-sessions).
-- **Activity:** recent recalls, retains, past-session scans and imports, and refusals (time, event, session, project · stage, banks, count, took, result), newest first, refreshed every few seconds. **Took** shows how long the step an entry reports took; a button on it opens the breakdown beneath the row: cc session and cc workspace time (kept apart from Hindsight's), the Hindsight call, and on recalls each bank's own time with its code when it failed. `cc workspace` near 0 ms means the answer came from cc's cache; "hook answered" is what the Stop hook waited for. A retain's total runs from its Stop to Hindsight's acknowledgement, so it includes waiting behind an earlier batch; a resent batch, or one recorded before a backend restart, shows only the send time. Times are backend-side: they exclude the hook's start-up and cc's proxy hop. Older entries, backfill rows and entries with no measured step show an empty cell. Entries hold ids, names, counts and error text, never prompt or memory text. A prompt or Stop from a session that matches no enabled scope (including one whose only match is disabled) leaves no entry (there would be one per prompt); the recall tool, by contrast, logs `NO_RECALL_SCOPE` when at least one scope is enabled.
+- **Activity:** recent recalls, retains, past-session scans and imports, and refusals (time, event, session, project · stage, banks, count, took, result), newest first, refreshed every few seconds. **Took** shows how long the step an entry reports took; a button on it opens the breakdown beneath the row: cc session and cc workspace time (kept apart from Hindsight's), the Hindsight call, and on recalls each bank's own time with its code when it failed. `cc workspace` near 0 ms means the answer came from cc's cache; "hook answered" is what the Stop hook waited for. A retain's total runs from its Stop to Hindsight's acknowledgement, so it includes waiting behind an earlier batch; a resent batch, or one recorded before a backend restart, shows only the send time. Times are backend-side: they exclude the hook's start-up and cc's proxy hop. Older entries, backfill rows and entries with no measured step show an empty cell. An `ok` recall entry can carry a warning (`ok — RERANKER_FALLBACK: …`, naming the banks whose results the [external reranker](#external-rerankers) did not score). Entries hold ids, names, counts and error text, never prompt or memory text. A prompt or Stop from a session that matches no enabled scope (including one whose only match is disabled) leaves no entry (there would be one per prompt); the recall tool, by contrast, logs `NO_RECALL_SCOPE` when at least one scope is enabled.
 
 ### Import past sessions
 
@@ -148,7 +163,7 @@ A card on the Memory tab, between the scope editor and Activity, that retains pa
 
 ### Degrading
 
-Every failure yields a memoryless turn and an Activity entry; the hooks always exit 0 and a Stop can never keep a session running.
+Every failure yields a memoryless turn and an Activity entry, except an external reranker's (`RERANKER_FALLBACK`), which still gives the turn its memories. The hooks always exit 0 and a Stop can never keep a session running.
 
 | Condition | Activity code |
 |---|---|
@@ -156,6 +171,7 @@ Every failure yields a memoryless turn and an Activity entry; the hooks always e
 | session retired or unknown | `SESSION_NOT_LIVE` |
 | Hindsight not ready (retain resends later) | `HINDSIGHT_NOT_READY` |
 | a bank's recall failed or did not answer before the recall deadline (banks that answered still count) | `RECALL_FAILED` |
+| the external reranker did not score a recall's results, which are in `rrf` order (one warning on the recall's `ok` entry; nothing is lost) | `RERANKER_FALLBACK` |
 | retain failed (the same batch is resent with the next turn) | `RETAIN_FAILED` |
 | a bank template did not render | `BANK_RENDER_FAILED` |
 | cc could not say which workspace the session's project is in (cc unset, unreachable, slower than its deadline (`WORKSPACES_TIMEOUT_MS` at Stop and import, the recall deadline on recall), a bad answer, the project missing from cc's list or its record unreadable). One entry per undecided scope. Recall: that scope adds no bank, and other matching scopes still recall when the lookup fails before the recall deadline; a lookup that uses up the deadline leaves them an aborted signal, so their banks fail too (`RECALL_FAILED`). Retain: when it is the first retain scope not ruled out, nothing is recorded or sent (never to a later scope); the next Stop that resolves takes those turns into its own bank. Recall tool: answers this code instead of `NO_RECALL_SCOPE` when no other scope gave a bank | `WORKSPACE_UNRESOLVED` |
@@ -204,7 +220,7 @@ Every error is a code from `CATALOG` (`src/errors.js`); the Status card shows it
 | Code | Action button |
 |---|---|
 | `DOCKER_NOT_FOUND`, `NAME_TAKEN`, `BUSY`, `JOB_NOT_CANCELLABLE` | — |
-| `DOCKER_DENIED`, `PORT_IN_USE`, `EMBEDDINGS_CHANGED`, `SETTINGS_INVALID`, `SLIM_NEEDS_REMOTE_EMBEDDINGS`, `SLIM_NEEDS_RERANKER`, `EMBEDDINGS_NEEDS_KEY`, `GPU_NEEDS_FULL`, `GPU_NEEDS_LOCAL_MODEL`, `GPU_UNAVAILABLE`, `GPU_NOT_USED`, `CC_UNREACHABLE`, `CC_ROUTE_CHANGED`, `CC_BACKEND_MISSING`, `CC_BACKEND_UNSUPPORTED`, `CC_BACKEND_LOOPBACK` (loopback over `https`) | Open Settings |
+| `DOCKER_DENIED`, `PORT_IN_USE`, `EMBEDDINGS_CHANGED`, `SETTINGS_INVALID`, `SLIM_NEEDS_REMOTE_EMBEDDINGS`, `SLIM_NEEDS_RERANKER`, `EMBEDDINGS_NEEDS_KEY`, `RERANKER_NEEDS_KEY`, `GPU_NEEDS_FULL`, `GPU_NEEDS_LOCAL_MODEL`, `GPU_UNAVAILABLE`, `GPU_NOT_USED`, `CC_UNREACHABLE`, `CC_ROUTE_CHANGED`, `CC_BACKEND_MISSING`, `CC_BACKEND_UNSUPPORTED`, `CC_BACKEND_LOOPBACK` (loopback over `https`) | Open Settings |
 | `IMAGE_MISSING` | Pull image |
 | `CP_IMAGE_MISSING`, `CP_IMAGE_MISMATCH` | Build CP image |
 | `GPU_IMAGE_MISSING`, `GPU_IMAGE_MISMATCH` | Build GPU image |
@@ -214,5 +230,5 @@ Every error is a code from `CATALOG` (`src/errors.js`); the Status card shows it
 | `CC_BACKEND_UNREACHABLE` | — (a Status warning: start the linked backend's endpoint in cc's container) |
 | `CONTAINERS_RUNNING` | Stop Hindsight |
 | `HINDSIGHT_NOT_READY` | Start Hindsight |
-| `SCOPES_INVALID`, `BROWSER_REFUSED`, `NO_SESSION`, `SESSION_UNRESOLVED`, `SESSION_NOT_LIVE`, `WORKSPACE_UNRESOLVED`, `NO_RECALL_SCOPE`, `RECALL_FAILED`, `RETAIN_FAILED`, `RETAIN_DROPPED`, `RETAIN_STALE`, `RETAIN_FUTURE`, `CURSOR_INVALID`, `BANK_RENDER_FAILED` | — (Memory-tab and hook/tool errors: shown against a field, in Activity, or to the tool caller) |
+| `SCOPES_INVALID`, `BROWSER_REFUSED`, `NO_SESSION`, `SESSION_UNRESOLVED`, `SESSION_NOT_LIVE`, `WORKSPACE_UNRESOLVED`, `NO_RECALL_SCOPE`, `RECALL_FAILED`, `RERANKER_FALLBACK`, `RETAIN_FAILED`, `RETAIN_DROPPED`, `RETAIN_STALE`, `RETAIN_FUTURE`, `CURSOR_INVALID`, `BANK_RENDER_FAILED` | — (Memory-tab and hook/tool errors: shown against a field, in Activity, or to the tool caller) |
 | `BACKFILL_NO_SCOPES`, `BACKFILL_CC_UNAVAILABLE`, `BACKFILL_STALE`, `BACKFILL_UNCHECKED` and the [skip codes](#import-past-sessions) | — (Import past sessions: a refusal, a failed job, or a skipped row) |
