@@ -36,7 +36,7 @@ Install hook for a Library entry: `npm install` (it builds `frontend/dist` throu
 - **Recalled memory is other sessions' text.** It is wrapped and labelled as data, but a memory that tries to instruct the agent remains a risk.
 - **Every prompt is also sent to Hindsight (and, with an LLM configured, its provider; with an external reranker, that service, along with the candidate memories' text) as a recall query** whenever a recall scope matches the session, whether or not the turn is retained.
 - **The hook and tool routes** (`/-/hook/*`, `/-/mcp`) refuse requests that look like a browser's, so a web page cannot read memories or inject retains through them.
-- Keys live in `secrets.json` (0600) in the plugin data dir and are never returned by any route. A key is cleared when its provider or URL changes without it being entered again (a reranker that takes a key refuses that save instead, and keeps the old one).
+- Keys live in `secrets.json` (0600) in the plugin data dir and are never returned by any route. When a key's endpoint changes and the key is not entered again, the save is refused and the old key kept where the chosen provider needs a key; otherwise the stored key is cleared. What makes up each key's endpoint: [docs/features.md → Settings](docs/features.md#settings).
 
 ## Known limitations
 
