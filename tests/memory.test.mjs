@@ -12,7 +12,7 @@ import { createScopesStore, validateScopes } from '../src/scopes.js';
 import { createCcClient, WORKSPACES_TTL_MS } from '../src/ccSession.js';
 import { createHindsightClient } from '../src/hindsightClient.js';
 import { createRetainCursors } from '../src/retainCursor.js';
-import { createActivityLog } from '../src/activity.js';
+import { createActivityLog, ACTIVITY_LIMITS } from '../src/activity.js';
 import { createMemory, MEMORY_LIMITS } from '../src/memory.js';
 
 const S = 's1';
@@ -27,9 +27,9 @@ async function setup(t, { scopes = [scope()], limits = MEMORY_LIMITS, describeTi
   const store = createScopesStore(r.dataDir);
   const save = (list) => { const v = validateScopes(list); assert.deepEqual(v.errors, []); store.save(v.scopes); };
   save(scopes);
-  const state = { ready: true };
+  const state = { ready: true, externalReranker: false };
   const activity = createActivityLog({ dataDir: r.dataDir, log: () => {} });
-  const hindsight = createHindsightClient({ connection: () => (state.ready ? { apiUrl: hs.url, apiKey: FAKE_KEY } : null) });
+  const hindsight = createHindsightClient({ connection: () => (state.ready ? { apiUrl: hs.url, apiKey: FAKE_KEY, externalReranker: state.externalReranker } : null) });
   /** Moves the cc client's clock (and only its clock) forward: `ccClock.offset += ms`. */
   const ccClock = { offset: 0 };
   const ccClient = createCcClient({ conductorUrl: cc.url, describeTimeoutMs, workspacesTimeoutMs, now: () => Date.now() + ccClock.offset });
@@ -752,4 +752,61 @@ test('turns from Stops while the retain scope is disabled are never sent after i
   await x.memory.retainForHook(S, t3);
   await x.memory.idle();
   assert.deepEqual(lines(x.hs.doc('cc-proj', `cc-session:${S}`)).map((l) => l.content), ['q1', 'a1', 'q3', 'a3']);
+});
+
+const recallBank = (name) => scope({ name, bank: name, actions: ['recall'] });
+const summaries = (activity) => activity.list().filter((e) => e.outcome === 'ok').reverse();
+
+test('a reranker fallback logs one ok entry naming only the affected banks, on the hook and the tool, and the memories are still returned', async (t) => {
+  const x = await setup(t, { scopes: [recallBank('scored'), recallBank('fell')] });
+  x.state.externalReranker = true;
+  x.hs.bank('scored', [{ id: '1', text: 'a scored note' }]);
+  x.hs.bank('fell', [{ id: '2', text: 'an unscored note' }]);
+  x.hs.rerankers.scored = 'cohere';
+  x.hs.rerankers.fell = 'rrf';
+  assert.match((await recall(x.memory, S, 'q')).context, /an unscored note/);
+  assert.match(await x.memory.recallForMcp(S, 'q'), /an unscored note/);
+  const entries = summaries(x.activity);
+  assert.deepEqual(entries.map((e) => [e.event, e.code, e.count]), [['recall', 'RERANKER_FALLBACK', 2], ['mcp-recall', 'RERANKER_FALLBACK', 2]]);
+  for (const e of entries) {
+    assert.match(e.message, /Banks: fell$/);
+  }
+  assert.deepEqual(errors(x.activity), []);
+});
+
+test('long bank names cut only the end of the reranker warning: the log hint survives the message cap', async (t) => {
+  const names = ['a', 'b'].map((c) => c.repeat(100));
+  const x = await setup(t, { scopes: names.map((bank, i) => scope({ name: `s${i}`, bank, actions: ['recall'] })) });
+  x.state.externalReranker = true;
+  for (const bank of names) {
+    x.hs.bank(bank, [{ id: bank[0], text: `a note in ${bank[0]}` }]);
+    x.hs.rerankers[bank] = 'rrf';
+  }
+  await recall(x.memory, S, 'q');
+  const [e] = summaries(x.activity);
+  assert.equal(e.message.length, ACTIVITY_LIMITS.messageMax, 'cut at the cap');
+  assert.match(e.message, /"Reranker member"\)\. Banks: a{100}, b/);
+});
+
+test('no reranker warning when it scored, when the trace names none, or when there are no results', async (t) => {
+  const x = await setup(t, { scopes: [recallBank('scored'), recallBank('off'), recallBank('empty'), recallBank('never')] });
+  x.state.externalReranker = true;
+  x.hs.bank('scored', [{ id: '1', text: 'a scored note' }]);
+  x.hs.bank('off', [{ id: '2', text: 'a note from a bank with reranking off' }]);
+  x.hs.bank('empty', []);
+  x.hs.rerankers.scored = 'cohere';
+  x.hs.rerankers.empty = 'rrf';
+  await recall(x.memory, S, 'q');
+  await x.memory.recallForMcp(S, 'q');
+  assert.deepEqual(summaries(x.activity).map((e) => [e.event, e.code]), [['recall', undefined], ['mcp-recall', undefined]]);
+  assert.ok(x.hs.recalls().every((r) => r.body.trace === true));
+});
+
+test('without an external reranker no trace is requested and an rrf ranking is not a warning', async (t) => {
+  const x = await setup(t, { scopes: [recallBank('b')] });
+  x.hs.bank('b', [{ id: '1', text: 'bank note' }]);
+  x.hs.rerankers.b = 'rrf';
+  await recall(x.memory, S, 'q');
+  assert.equal('trace' in x.hs.recalls()[0].body, false);
+  assert.deepEqual(summaries(x.activity).map((e) => e.code), [undefined]);
 });

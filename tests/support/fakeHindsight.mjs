@@ -2,7 +2,8 @@
 // in-memory banks, plus a document read and delete and operation status / retry. A bank that was never created
 // answers recall with 404; retain creates it and appends to the document (`update_mode: "append"`)
 // or replaces it (otherwise, Hindsight's default); a repeated operation_id returns the original
-// operation and changes nothing. `down` closes every connection unanswered.
+// operation and changes nothing. A recall with `trace: true` names the bank's `rerankers` entry
+// (none: null) as the reranker that ranked. `down` closes every connection unanswered.
 import http from 'node:http';
 
 export const FAKE_KEY = 'test-key';
@@ -18,6 +19,8 @@ export async function startFakeHindsight(t) {
     requests,
     /** per-bank recall latency (ms) and a status to answer retain/recall with instead */
     latency: {},
+    /** per-bank `trace.reranker_provider` */
+    rerankers: {},
     failStatus: null,
     retainLatency: 0,
     gate: null,
@@ -84,7 +87,7 @@ export async function startFakeHindsight(t) {
       if (h.failStatus) return send(h.failStatus, { detail: 'boom' });
       const b = banks.get(bank);
       if (!b) return send(404, { detail: `bank ${bank} not found` });
-      return send(200, { results: b.results.map((r) => ({ type: 'world', ...r })) });
+      return send(200, { results: b.results.map((r) => ({ type: 'world', ...r })), ...(body.trace ? { trace: { reranker_provider: h.rerankers[bank] ?? null } } : {}) });
     }
     if (h.gate) await h.gate;
     h.inflightRetains++;

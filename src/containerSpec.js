@@ -2,7 +2,7 @@
 // the spec hash an adopted container must match.
 import crypto from 'node:crypto';
 import fs from 'node:fs';
-import { LLM_MAX_CONCURRENT_MAX } from './settings.js';
+import { LLM_MAX_CONCURRENT_MAX, REMOTE_RERANKERS } from './settings.js';
 import { API_CONTAINER_PORT, API_DATA_PATH, CP_CONTAINER_PORT, LABELS, RELAY_TUNNEL_PORT } from './pins.js';
 
 /** The relay program, run inside the API image; part of the relay's spec hash. */
@@ -22,6 +22,11 @@ export function ownerId(dataDir) {
 const API_ALIAS = 'api';
 // pg0 grows DSM segments in /dev/shm during vector-index builds; Docker's 64 MiB default fails bank creation.
 const API_SHM_SIZE = '1g';
+// Hindsight falls back to rrf only once the external call has failed on its own. Each timeout must
+// therefore end well inside the plugin's recall deadline (MEMORY_LIMITS.recallDeadlineMs); TEI
+// makes 4 attempts. litellm-sdk ignores its timeout setting, so none is sent for it.
+export const COHERE_TIMEOUT_S = 20;
+export const TEI_HTTP_TIMEOUT_S = 10;
 
 function specHash(imageId, args, env) {
   const sortedEnv = Object.keys(env).sort().map((k) => `${k}=${env[k]}`);
@@ -32,7 +37,7 @@ function labelArgs(labels) {
   return Object.entries(labels).flatMap(([k, v]) => ['--label', `${k}=${v}`]);
 }
 
-/** Embeddings and reranker env from settings (+ the embeddings key). */
+/** Embeddings and reranker env from settings (+ their keys). */
 export function embeddingsEnv(settings, secrets) {
   const e = settings.embeddings;
   const env = { HINDSIGHT_API_EMBEDDINGS_PROVIDER: e.provider, HINDSIGHT_API_RERANKER_PROVIDER: settings.reranker.provider };
@@ -40,6 +45,30 @@ export function embeddingsEnv(settings, secrets) {
     env.HINDSIGHT_API_EMBEDDINGS_OPENAI_MODEL = e.model;
     if (e.baseUrl) env.HINDSIGHT_API_EMBEDDINGS_OPENAI_BASE_URL = e.baseUrl;
     if (secrets.embeddingsApiKey) env.HINDSIGHT_API_EMBEDDINGS_OPENAI_API_KEY = secrets.embeddingsApiKey;
+  }
+  return { ...env, ...externalRerankerEnv(settings.reranker, secrets.rerankerApiKey) };
+}
+
+/** An external reranker's env, with rrf as its fallback; empty for `local` and `rrf`. */
+function externalRerankerEnv(r, key) {
+  if (!Object.hasOwn(REMOTE_RERANKERS, r.provider)) return {};
+  const env = {
+    HINDSIGHT_API_RERANKER_1_PROVIDER: 'rrf',
+    // Recall traces then name the member that ranked: how a fallback is seen (hindsightClient.js).
+    HINDSIGHT_API_RECALL_TRACE_RERANKER_PROVIDER: 'true',
+  };
+  if (r.provider === 'cohere') {
+    env.HINDSIGHT_API_RERANKER_COHERE_API_KEY = key;
+    env.HINDSIGHT_API_RERANKER_COHERE_MODEL = r.model;
+    if (r.baseUrl) env.HINDSIGHT_API_RERANKER_COHERE_BASE_URL = r.baseUrl;
+    env.HINDSIGHT_API_RERANKER_COHERE_TIMEOUT = String(COHERE_TIMEOUT_S);
+  } else if (r.provider === 'litellm-sdk') {
+    env.HINDSIGHT_API_RERANKER_LITELLM_SDK_API_KEY = key;
+    env.HINDSIGHT_API_RERANKER_LITELLM_SDK_MODEL = r.model;
+    if (r.baseUrl) env.HINDSIGHT_API_RERANKER_LITELLM_SDK_API_BASE = r.baseUrl;
+  } else if (r.provider === 'tei') {
+    env.HINDSIGHT_API_RERANKER_TEI_URL = r.baseUrl;
+    env.HINDSIGHT_API_RERANKER_TEI_HTTP_TIMEOUT = String(TEI_HTTP_TIMEOUT_S);
   }
   return env;
 }

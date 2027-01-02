@@ -1,12 +1,12 @@
 // Keys (secrets.json, 0600): the API key, CP access key and relay key this plugin generates once, and the
-// LLM / embeddings keys the user enters. No route returns a value; the UI sees only whether
+// LLM / embeddings / reranker keys the user enters. No route returns a value; the UI sees only whether
 // each write-only key is set.
 import path from 'node:path';
 import crypto from 'node:crypto';
 import { readJsonFile, writePrivateFileAtomic } from './fsPrivate.js';
 
 /** Keys the user sets through Settings (write-only). */
-export const USER_SECRETS = Object.freeze(['llmApiKey', 'embeddingsApiKey']);
+export const USER_SECRETS = Object.freeze(['llmApiKey', 'embeddingsApiKey', 'rerankerApiKey']);
 const GENERATED = Object.freeze(['apiKey', 'cpAccessKey', 'relayKey']);
 
 export function createSecretsStore(dataDir) {

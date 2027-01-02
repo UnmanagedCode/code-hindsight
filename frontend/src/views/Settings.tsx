@@ -8,7 +8,27 @@ import { NativeSelect } from '@/components/ui/native-select';
 import { api, ApiError, send } from '@/lib/api';
 import type { CcBackend, FieldError, Settings as SettingsT, SettingsView } from '@/lib/types';
 
-type KeyName = 'llmApiKey' | 'embeddingsApiKey';
+/** The write-only keys, and what the removal note calls each. */
+const KEY_LABELS = { llmApiKey: 'LLM', embeddingsApiKey: 'embeddings', rerankerApiKey: 'reranker' } as const;
+type KeyName = keyof typeof KEY_LABELS;
+const KEY_NAMES = Object.keys(KEY_LABELS) as KeyName[];
+const forEachKey = <T,>(value: T) => Object.fromEntries(KEY_NAMES.map((k) => [k, value])) as Record<KeyName, T>;
+
+const RERANKER_LABELS: Record<string, string> = {
+  local: 'local (full image only)',
+  rrf: 'rrf (no model)',
+  cohere: 'cohere (Cohere or compatible)',
+  'litellm-sdk': 'litellm-sdk (Voyage, Together AI, …)',
+  tei: 'tei (self-hosted)',
+};
+const RERANKER_MODEL_HINTS: Record<string, string> = {
+  'litellm-sdk': '<service>/<model>, e.g. voyage/rerank-2.5. After changing the service, enter the key again.',
+};
+const RERANKER_URL_HINTS: Record<string, string> = {
+  cohere: 'Empty = Cohere. Otherwise the full rerank URL, e.g. https://api.jina.ai/v1/rerank. Voyage needs litellm-sdk.',
+  'litellm-sdk': 'Optional API base',
+  tei: 'As seen from the API container: localhost is that container.',
+};
 
 function Field({ id, label, error, hint, children }: { id: string; label: string; error?: FieldError; hint?: string; children: React.ReactNode }) {
   return (
@@ -22,9 +42,9 @@ function Field({ id, label, error, hint, children }: { id: string; label: string
 }
 
 /** A write-only key: never shown, only replaced or cleared. */
-function KeyField({ id, label, isSet, value, clear, onValue, onClear, error }: { id: string; label: string; isSet: boolean; value: string; clear: boolean; onValue: (v: string) => void; onClear: (c: boolean) => void; error?: FieldError }) {
+function KeyField({ id, label, isSet, value, clear, onValue, onClear, error, onChange = 'Changing the provider or URL removes it unless you enter it again.' }: { id: string; label: string; isSet: boolean; value: string; clear: boolean; onValue: (v: string) => void; onClear: (c: boolean) => void; error?: FieldError; /** What a changed endpoint means for the stored key. */ onChange?: string }) {
   return (
-    <Field id={id} label={label} error={error} hint={isSet ? 'A key is stored. Type a new one to replace it. Changing the provider or URL removes it unless you enter it again.' : 'No key stored.'}>
+    <Field id={id} label={label} error={error} hint={isSet ? `A key is stored. Type a new one to replace it. ${onChange}` : 'No key stored.'}>
       <Input id={id} type="password" autoComplete="off" value={value} placeholder={isSet ? '••••••••' : ''} onChange={(e) => onValue(e.target.value)} />
       {isSet && (
         <label className="flex items-center gap-2 text-xs">
@@ -41,8 +61,8 @@ const OTHER_MODEL = '__other__';
 export function Settings({ onSaved, onApply, busy }: { onSaved: () => void; onApply: () => void; busy: boolean }) {
   const [view, setView] = useState<SettingsView | null>(null);
   const [form, setForm] = useState<SettingsT | null>(null);
-  const [keys, setKeys] = useState<Record<KeyName, string>>({ llmApiKey: '', embeddingsApiKey: '' });
-  const [clear, setClear] = useState<Record<KeyName, boolean>>({ llmApiKey: false, embeddingsApiKey: false });
+  const [keys, setKeys] = useState<Record<KeyName, string>>(() => forEachKey(''));
+  const [clear, setClear] = useState<Record<KeyName, boolean>>(() => forEachKey(false));
   const [errors, setErrors] = useState<FieldError[]>([]);
   const [message, setMessage] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
@@ -71,7 +91,7 @@ export function Settings({ onSaved, onApply, busy }: { onSaved: () => void; onAp
     setErrors([]);
     setMessage(null);
     const secrets: Partial<Record<KeyName, string | null>> = {};
-    for (const k of ['llmApiKey', 'embeddingsApiKey'] as KeyName[]) {
+    for (const k of KEY_NAMES) {
       if (keys[k]) secrets[k] = keys[k];
       else if (clear[k]) secrets[k] = null;
     }
@@ -79,10 +99,10 @@ export function Settings({ onSaved, onApply, busy }: { onSaved: () => void; onAp
       const v = await send<SettingsView>('-/api/settings', 'PUT', { settings: form, secrets });
       setView(v);
       setForm(v.settings);
-      setKeys({ llmApiKey: '', embeddingsApiKey: '' });
-      setClear({ llmApiKey: false, embeddingsApiKey: false });
+      setKeys(forEachKey(''));
+      setClear(forEachKey(false));
       const cleared = v.cleared ?? [];
-      const note = cleared.length ? ` Removed the stored ${cleared.map((k) => (k === 'llmApiKey' ? 'LLM' : 'embeddings')).join(' and ')} key: its provider or URL changed.` : '';
+      const note = cleared.length ? ` Removed the stored ${cleared.map((k) => KEY_LABELS[k as KeyName]).join(' and ')} key: its provider or URL changed.` : '';
       setMessage((apply ? 'Saved. Restarting Hindsight with the new settings…' : 'Saved. Apply & restart to use them.') + note);
       onSaved();
       if (apply) onApply();
@@ -99,6 +119,7 @@ export function Settings({ onSaved, onApply, busy }: { onSaved: () => void; onAp
     }
   };
 
+  const reranker = view.choices.remoteRerankers[form.reranker.provider];
   const backend = backends?.find((b) => b.id === form.llm.backendId);
   const chosen = backend?.models.find((m) => m.model === form.llm.model);
   const listed = !!chosen;
@@ -267,8 +288,9 @@ export function Settings({ onSaved, onApply, busy }: { onSaved: () => void; onAp
             </NativeSelect>
           </Field>
           <Field id="reranker.provider" label="Reranker" error={err('reranker.provider')}>
-            <NativeSelect id="reranker.provider" value={form.reranker.provider} onChange={(e) => set('reranker', { provider: e.target.value })}>
-              {view.choices.rerankerProviders.map((p) => <option key={p} value={p}>{p === 'local' ? 'local (full image only)' : p === 'rrf' ? 'rrf (no model)' : p}</option>)}
+            {/* A model or URL means something different for each provider, so a change drops both. */}
+            <NativeSelect id="reranker.provider" value={form.reranker.provider} onChange={(e) => set('reranker', { provider: e.target.value, model: null, baseUrl: null })}>
+              {view.choices.rerankerProviders.map((p) => <option key={p} value={p}>{RERANKER_LABELS[p] ?? p}</option>)}
             </NativeSelect>
           </Field>
           {form.embeddings.provider !== 'local' && (
@@ -281,6 +303,22 @@ export function Settings({ onSaved, onApply, busy }: { onSaved: () => void; onAp
               </Field>
               <KeyField id="embeddings.key" label="Embeddings API key" error={err('embeddings.key')} isSet={view.secrets.embeddingsApiKey} value={keys.embeddingsApiKey} clear={clear.embeddingsApiKey}
                 onValue={(v) => setKeys({ ...keys, embeddingsApiKey: v })} onClear={(c) => setClear({ ...clear, embeddingsApiKey: c })} />
+            </>
+          )}
+          {reranker && (
+            <>
+              {reranker.model && (
+                <Field id="reranker.model" label="Reranker model" error={err('reranker.model')} hint={RERANKER_MODEL_HINTS[form.reranker.provider]}>
+                  <Input id="reranker.model" value={form.reranker.model ?? ''} onChange={(e) => set('reranker', { model: nul(e.target.value) })} />
+                </Field>
+              )}
+              <Field id="reranker.baseUrl" label="Reranker URL" error={err('reranker.baseUrl')} hint={RERANKER_URL_HINTS[form.reranker.provider]}>
+                <Input id="reranker.baseUrl" value={form.reranker.baseUrl ?? ''} onChange={(e) => set('reranker', { baseUrl: nul(e.target.value) })} />
+              </Field>
+              {reranker.key && (
+                <KeyField id="reranker.key" label="Reranker API key" error={err('reranker.key')} onChange="After changing the provider, URL or litellm-sdk service, enter the key again." isSet={view.secrets.rerankerApiKey} value={keys.rerankerApiKey} clear={clear.rerankerApiKey}
+                  onValue={(v) => setKeys({ ...keys, rerankerApiKey: v })} onClear={(c) => setClear({ ...clear, rerankerApiKey: c })} />
+              )}
             </>
           )}
         </CardContent>

@@ -77,7 +77,7 @@ test('starts from nothing: network, volume, API, CP, health, ready', async (t) =
   const apiEnv = s.containers[names.api].Config.Env;
   assert.ok(apiEnv.includes(`HINDSIGHT_API_TENANT_API_KEY=${secrets.get().apiKey}`));
   assert.ok(s.containers[names.cp].Config.Env.includes(`HINDSIGHT_CP_ACCESS_KEY=${secrets.get().cpAccessKey}`));
-  assert.deepEqual(sup.connection(), { apiUrl: 'http://127.0.0.1:18888', apiKey: secrets.get().apiKey });
+  assert.deepEqual(sup.connection(), { apiUrl: 'http://127.0.0.1:18888', apiKey: secrets.get().apiKey, externalReranker: false });
   assert.deepEqual(sup.cpTarget(), { host: '127.0.0.1', port: 19999 });
 });
 
@@ -209,6 +209,34 @@ test('a foreign resource with our name is NAME_TAKEN and left alone', async (t) 
   await ctr.sup.ensureRunning();
   assert.equal(errCode(ctr.sup), 'NAME_TAKEN');
   assert.ok(!cmds(ctr.r).some((c) => ['rm', 'stop', 'run'].includes(c)), 'the foreign container is untouched');
+});
+
+test('a new reranker key is a pending restart, and the restarted API container carries it', async (t) => {
+  const { r, sup, secrets } = make(t, { settings: { reranker: { provider: 'cohere', model: 'rerank-v3.5', baseUrl: null } } });
+  secrets.setUserSecrets({ rerankerApiKey: 'rk-1' });
+  await sup.ensureRunning();
+  assert.equal(sup.status().state, 'ready', JSON.stringify(sup.status().error));
+  assert.equal(sup.status().pendingRestart, false);
+  secrets.setUserSecrets({ rerankerApiKey: 'rk-2' });
+  assert.equal(sup.status().pendingRestart, true);
+  await sup.ensureRunning();
+  assert.equal(sup.status().pendingRestart, false);
+  assert.ok(dockerState(r).containers[names.api].Config.Env.includes('HINDSIGHT_API_RERANKER_COHERE_API_KEY=rk-2'));
+});
+
+test('connection().externalReranker follows the running API, not settings saved since', async (t) => {
+  const { sup, settingsStore } = make(t);
+  const saveReranker = (reranker) => settingsStore.save({ ...settingsStore.get(), reranker });
+  await sup.ensureRunning();
+  assert.equal(sup.connection().externalReranker, false);
+  saveReranker({ provider: 'tei', model: null, baseUrl: 'http://tei.example:8080' });
+  assert.equal(sup.connection().externalReranker, false, 'saved, not applied');
+  await sup.ensureRunning();
+  assert.equal(sup.connection().externalReranker, true);
+  saveReranker({ provider: 'local', model: null, baseUrl: null });
+  assert.equal(sup.connection().externalReranker, true, 'the running API still reranks externally');
+  await sup.ensureRunning();
+  assert.equal(sup.connection().externalReranker, false);
 });
 
 // Lifecycle: switching embeddings on existing data is refused.

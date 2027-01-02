@@ -17,7 +17,7 @@ import { isOurCpBuild, isOurGpuBuild } from './trust.js';
 import { deviceReader, judgeDevices, assertOnCuda } from './gpuCheck.js';
 import { GPU_RECIPE_PATH } from './gpuRecipe.js';
 import { AppError, describeError, toAppError } from './errors.js';
-import { validateSettings, embeddingsFingerprint, containerSettingsHash } from './settings.js';
+import { validateSettings, embeddingsFingerprint, containerSettingsHash, REMOTE_RERANKERS } from './settings.js';
 import { apiSpec, cpSpec, relaySpec, embeddingsEnv } from './containerSpec.js';
 import { composeLlmEnv } from './llmEnv.js';
 import { readJsonFile, writePrivateFileAtomic } from './fsPrivate.js';
@@ -90,6 +90,8 @@ export function createSupervisor({
   let bind = null;
   let ports = null;
   let appliedKey = null;
+  /** Whether the API this start brought up reranks through an external service. */
+  let externalReranker = false;
   let images = null;
   let containers = null;
   /** Whether the running API's LLM goes through the relay (an Ollama or a loopback cc backend). */
@@ -108,13 +110,12 @@ export function createSupervisor({
   const checkCancelled = (gen) => { if (gen !== generation) throw new Cancelled(); };
 
   function currentSettings() {
-    const has = secretsStore.has();
-    return validateSettings(settingsStore.get(), { embeddingsApiKey: has.embeddingsApiKey });
+    return validateSettings(settingsStore.get(), secretsStore.has());
   }
 
   function appliedKeyOf(settings) {
     const s = secretsStore.get();
-    return crypto.createHash('sha256').update(JSON.stringify([containerSettingsHash(settings), s.llmApiKey ?? '', s.embeddingsApiKey ?? ''])).digest('hex');
+    return crypto.createHash('sha256').update(JSON.stringify([containerSettingsHash(settings), s.llmApiKey ?? '', s.embeddingsApiKey ?? '', s.rerankerApiKey ?? ''])).digest('hex');
   }
 
   async function waitPendingStop() {
@@ -343,6 +344,7 @@ export function createSupervisor({
     await cpSession.token();
     checkCancelled(gen);
     appliedKey = appliedKeyOf(settings);
+    externalReranker = Object.hasOwn(REMOTE_RERANKERS, settings.reranker.provider);
     startedAt = new Date(clock.now()).toISOString();
     await inspectContainers();
     set('ready');
@@ -602,7 +604,7 @@ export function createSupervisor({
     /** Where Hindsight's API is and the key it takes (for clients such as Claude Code hooks). */
     connection() {
       if (state !== 'ready') return null;
-      return { apiUrl: `http://${bind}:${ports.api}`, apiKey: secretsStore.get().apiKey };
+      return { apiUrl: `http://${bind}:${ports.api}`, apiKey: secretsStore.get().apiKey, externalReranker };
     },
   };
 }

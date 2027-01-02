@@ -123,6 +123,13 @@ function rowKeys(entries: ActivityEntry[]): string[] {
   });
 }
 
+/** An `ok` entry with a code carries a warning; one with only a message (backfill) stays a plain `ok`. */
+function resultText(e: ActivityEntry): string {
+  if (e.outcome === 'ok' && !e.code) return 'ok';
+  const detail = `${e.code ?? e.outcome}${e.message ? `: ${e.message}` : ''}`;
+  return e.outcome === 'ok' ? `ok — ${detail}` : detail;
+}
+
 function Activity() {
   const [entries, setEntries] = useState<ActivityEntry[] | null>(null);
   const [open, setOpen] = useState<Set<string>>(new Set());
@@ -167,7 +174,7 @@ function Activity() {
                             </Button>
                           )}
                         </td>
-                        <td>{e.outcome === 'ok' ? 'ok' : `${e.code ?? e.outcome}${e.message ? `: ${e.message}` : ''}`}</td>
+                        <td>{resultText(e)}</td>
                       </tr>
                       ), ...(expanded && e.timing ? [(
                         <tr key={`${key}-timing`}><td colSpan={8}><TimingBreakdown id={panel} timing={e.timing} /></td></tr>

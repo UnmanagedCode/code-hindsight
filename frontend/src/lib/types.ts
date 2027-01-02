@@ -94,14 +94,17 @@ export interface Settings {
   network: { bindAddress: string | null; apiPort: number; cpPort: number; relayPort: number };
   llm: { mode: 'none' | 'manual' | 'cc-backend'; provider: string | null; model: string | null; baseUrl: string | null; backendId: string | null; maxConcurrent: number | null };
   embeddings: { provider: string; model: string | null; baseUrl: string | null };
-  reranker: { provider: string };
+  reranker: { provider: string; model: string | null; baseUrl: string | null };
 }
+
+/** The fields an external reranker takes. */
+export interface RemoteReranker { model: boolean; baseUrl: 'optional' | 'required'; key: boolean }
 
 export interface SettingsView {
   settings: Settings;
-  secrets: { llmApiKey: boolean; embeddingsApiKey: boolean };
+  secrets: { llmApiKey: boolean; embeddingsApiKey: boolean; rerankerApiKey: boolean };
   detectedBindAddress: string;
-  choices: { variants: Variant[]; computeModes: ComputeMode[]; llmModes: Settings['llm']['mode'][]; embeddingsProviders: string[]; rerankerProviders: string[]; llmMaxConcurrentMax: number };
+  choices: { variants: Variant[]; computeModes: ComputeMode[]; llmModes: Settings['llm']['mode'][]; embeddingsProviders: string[]; rerankerProviders: string[]; remoteRerankers: Record<string, RemoteReranker>; llmMaxConcurrentMax: number };
   images: { api: Record<Variant, { ref: string }>; cp: string; gpu: string; version: string };
   /** On a save: user keys removed because their provider or URL changed. */
   cleared?: string[];

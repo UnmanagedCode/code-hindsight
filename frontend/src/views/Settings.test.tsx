@@ -28,7 +28,7 @@ describe('Settings', () => {
 
   // Decision 15: keys are write-only — never shown, sent only when typed, cleared only on request.
   it('never shows a stored key and sends one only when typed', async () => {
-    const view = settingsView({ secrets: { llmApiKey: true, embeddingsApiKey: false } });
+    const view = settingsView({ secrets: { llmApiKey: true, embeddingsApiKey: false, rerankerApiKey: false } });
     view.settings.llm = { mode: 'manual', provider: 'openai', model: 'gpt', baseUrl: null, backendId: null, maxConcurrent: null };
     const calls = stubFetch((url, init) => (url === '-/api/settings' ? { body: init ? { ...view } : view } : undefined));
     const onSaved = vi.fn();
@@ -51,7 +51,7 @@ describe('Settings', () => {
 
   // S4: the embeddings key refusal shows on the key field; a cleared key is reported.
   it('shows EMBEDDINGS_NEEDS_KEY on the key field and reports keys removed by an endpoint change', async () => {
-    const view = settingsView({ secrets: { llmApiKey: true, embeddingsApiKey: false } });
+    const view = settingsView({ secrets: { llmApiKey: true, embeddingsApiKey: false, rerankerApiKey: false } });
     view.settings.embeddings = { provider: 'openai', model: 'e', baseUrl: null };
     let attempt = 0;
     stubFetch((url, init) => {
@@ -59,7 +59,7 @@ describe('Settings', () => {
       if (!init) return { body: view };
       attempt++;
       if (attempt === 1) return { status: 400, body: { code: 'SETTINGS_INVALID', message: 'x', params: { fields: [{ field: 'embeddings.key', code: 'EMBEDDINGS_NEEDS_KEY', message: 'remote embeddings need their own API key' }] } } };
-      return { body: { ...view, secrets: { llmApiKey: false, embeddingsApiKey: true }, cleared: ['llmApiKey'] } };
+      return { body: { ...view, secrets: { llmApiKey: false, embeddingsApiKey: true, rerankerApiKey: false }, cleared: ['llmApiKey'] } };
     });
     render(<Settings onSaved={() => {}} onApply={() => {}} busy={false} />);
     await userEvent.click(await screen.findByRole('button', { name: 'Save' }));
@@ -67,6 +67,53 @@ describe('Settings', () => {
     await userEvent.type(screen.getByLabelText('Embeddings API key'), 'ek');
     await userEvent.click(screen.getByRole('button', { name: 'Save' }));
     expect((await screen.findByRole('status')).textContent).toMatch(/Removed the stored LLM key/);
+  });
+
+  const rerankerFields = () => ['Reranker model', 'Reranker URL', 'Reranker API key'].filter((l) => screen.queryByLabelText(l));
+
+  it('shows the fields each reranker takes, and drops model and URL on a provider change', async () => {
+    const calls = stubFetch((url) => (url === '-/api/settings' ? { body: settingsView() } : undefined));
+    render(<Settings onSaved={() => {}} onApply={() => {}} busy={false} />);
+    const provider = await screen.findByLabelText('Reranker');
+    expect(rerankerFields()).toEqual([]);
+    await userEvent.selectOptions(provider, 'cohere');
+    expect(rerankerFields()).toEqual(['Reranker model', 'Reranker URL', 'Reranker API key']);
+    await userEvent.type(screen.getByLabelText('Reranker model'), 'rerank-v3.5');
+    await userEvent.type(screen.getByLabelText('Reranker URL'), 'https://r.example/rerank');
+    await userEvent.selectOptions(provider, 'litellm-sdk');
+    expect(rerankerFields()).toEqual(['Reranker model', 'Reranker URL', 'Reranker API key']);
+    expect((screen.getByLabelText('Reranker model') as HTMLInputElement).value).toBe('');
+    expect((screen.getByLabelText('Reranker URL') as HTMLInputElement).value).toBe('');
+    await userEvent.type(screen.getByLabelText('Reranker model'), 'voyage/rerank-2.5');
+    await userEvent.selectOptions(provider, 'tei');
+    expect(rerankerFields()).toEqual(['Reranker URL']);
+    await userEvent.click(screen.getByRole('button', { name: 'Save' }));
+    await waitFor(() => expect(calls.some((c) => c.init?.method === 'PUT')).toBe(true));
+    expect(putBody(calls).settings.reranker).toEqual({ provider: 'tei', model: null, baseUrl: null });
+    await userEvent.selectOptions(provider, 'rrf');
+    expect(rerankerFields()).toEqual([]);
+  });
+
+  it('shows RERANKER_NEEDS_KEY on the key field, sends the key only when typed, and reports its removal', async () => {
+    const view = settingsView();
+    view.settings.reranker = { provider: 'cohere', model: 'rerank-v3.5', baseUrl: null };
+    let attempt = 0;
+    const calls = stubFetch((url, init) => {
+      if (url !== '-/api/settings') return undefined;
+      if (!init) return { body: view };
+      attempt++;
+      if (attempt === 1) return { status: 400, body: { code: 'SETTINGS_INVALID', message: 'x', params: { fields: [{ field: 'reranker.key', code: 'RERANKER_NEEDS_KEY', message: 'this reranker needs its own API key' }] } } };
+      return { body: { ...view, cleared: ['rerankerApiKey'] } };
+    });
+    render(<Settings onSaved={() => {}} onApply={() => {}} busy={false} />);
+    await userEvent.click(await screen.findByRole('button', { name: 'Save' }));
+    await waitFor(() => expect(document.querySelector('[data-field="reranker.key"] [data-error-code="RERANKER_NEEDS_KEY"]')).not.toBeNull());
+    expect(putBody(calls).secrets).toEqual({});
+    calls.length = 0;
+    await userEvent.type(screen.getByLabelText('Reranker API key'), 'rk');
+    await userEvent.click(screen.getByRole('button', { name: 'Save' }));
+    expect((await screen.findByRole('status')).textContent).toMatch(/Removed the stored reranker key/);
+    expect(putBody(calls).secrets).toEqual({ rerankerApiKey: 'rk' });
   });
 
   // Spec 7: the cc-backend picker lists cc's backends; loopback ones are disabled with the reason.

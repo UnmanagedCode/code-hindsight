@@ -8,7 +8,7 @@ export const RECALL_BUDGET = 'mid';
 export const RECALL_MAX_TOKENS = 1500;
 export const RETAIN_TIMEOUT_MS = 10_000;
 
-/** @param {{connection: () => ({apiUrl: string, apiKey: string}|null), fetchImpl?: typeof fetch}} o */
+/** @param {{connection: () => ({apiUrl: string, apiKey: string, externalReranker?: boolean}|null), fetchImpl?: typeof fetch}} o */
 export function createHindsightClient({ connection, fetchImpl = fetch }) {
   function conn() {
     const c = connection();
@@ -41,9 +41,10 @@ export function createHindsightClient({ connection, fetchImpl = fetch }) {
     isReady: () => connection() !== null,
 
     /**
-     * Recall results (`[{id, text, type, …}]`). A bank that was never created answers 404, which is
-     * an empty result, not an error. No `types` filter: with LLM none Hindsight stores raw chunks as
-     * `world` facts, and filtering would hide them.
+     * `results` (`[{id, text, type, …}]`) and `rerankerFellBack`: the external reranker failed and
+     * Hindsight ranked these with its rrf fallback. A bank that was never created answers 404, which
+     * is an empty result, not an error. No `types` filter: with LLM none Hindsight stores raw chunks
+     * as `world` facts, and filtering would hide them.
      */
     async recall(bank, query, { signal }) {
       const c = conn();
@@ -51,17 +52,22 @@ export function createHindsightClient({ connection, fetchImpl = fetch }) {
       try {
         res = await fetchImpl(bankUrl(c, bank, 'memories/recall'), {
           method: 'POST', headers: headers(c),
-          body: JSON.stringify({ query, budget: RECALL_BUDGET, max_tokens: RECALL_MAX_TOKENS }),
+          // The trace names the reranker that ranked. It is large, so only an external one asks for it.
+          body: JSON.stringify({ query, budget: RECALL_BUDGET, max_tokens: RECALL_MAX_TOKENS, ...(c.externalReranker ? { trace: true } : {}) }),
           signal,
         });
       } catch (e) {
         throw new AppError('RECALL_FAILED', { bank, detail: e?.name === 'TimeoutError' ? 'no answer before the recall deadline' : (e?.message ?? String(e)) }, { cause: e });
       }
-      if (res.status === 404) return [];
+      if (res.status === 404) return { results: [], rerankerFellBack: false };
       if (!res.ok) throw new AppError('RECALL_FAILED', { bank, detail: `Hindsight answered HTTP ${res.status}` });
       const body = await res.json().catch(() => null);
       if (signal.aborted) throw new AppError('RECALL_FAILED', { bank, detail: 'no answer before the recall deadline' }, { cause: signal.reason });
-      return Array.isArray(body?.results) ? body.results.filter((r) => r && typeof r.text === 'string') : [];
+      const results = Array.isArray(body?.results) ? body.results.filter((r) => r && typeof r.text === 'string') : [];
+      // Only with results: an rrf trace over nothing says nothing about the external reranker. A bank
+      // with reranking off reports null.
+      const rerankerFellBack = !!c.externalReranker && results.length > 0 && body.trace?.reranker_provider === 'rrf';
+      return { results, rerankerFellBack };
     },
 
     /**

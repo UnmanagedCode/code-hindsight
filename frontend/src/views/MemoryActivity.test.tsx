@@ -61,3 +61,18 @@ describe('Memory activity durations', () => {
     expect(screen.getByRole('button', { name: /4\.2 s/ }).getAttribute('aria-expanded')).toBe('true');
   });
 });
+
+describe('Memory activity results', () => {
+  it('shows a warning on an ok row, and leaves other ok rows as plain ok', async () => {
+    stub(() => [
+      entry({ code: 'RERANKER_FALLBACK', message: 'in rrf order' }),
+      entry({ event: 'retain' }),
+      entry({ event: 'backfill-import', message: '2 documents sent' }),
+    ]);
+    render(<Memory status={status()} />);
+    const result = async (event: string) => (await screen.findByText(event)).closest('tr')!.lastElementChild!.textContent;
+    expect(await result('recall')).toBe('ok — RERANKER_FALLBACK: in rrf order');
+    expect(await result('retain')).toBe('ok');
+    expect(await result('backfill-import')).toBe('ok');
+  });
+});

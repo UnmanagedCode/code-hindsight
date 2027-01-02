@@ -34,3 +34,11 @@ test('GPU6: only local providers are checked', () => {
   assert.throws(() => assertOnCuda({ embeddings: null, reranker: 'cpu' }, remoteEmb), (e) => e.code === 'GPU_NOT_USED' && !('embeddings' in e.params));
   assert.doesNotThrow(() => assertOnCuda({ embeddings: 'cuda', reranker: null }, settings({ reranker: { provider: 'rrf' } })));
 });
+
+test('an external reranker is not expected to report a device', () => {
+  for (const provider of ['cohere', 'litellm-sdk', 'tei']) {
+    const external = settings({ reranker: { provider, model: 'a/b', baseUrl: 'http://r.example' } });
+    assert.doesNotThrow(() => assertOnCuda({ embeddings: 'cuda', reranker: null }, external), provider);
+    assert.deepEqual(judgeDevices({ embeddings: 'cuda', reranker: null }, external), { missing: [], notCuda: [] }, provider);
+  }
+});

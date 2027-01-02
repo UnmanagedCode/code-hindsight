@@ -3,6 +3,8 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { bootRealStack, hindsightApi, hostDocker, realSkipReason } from './support/realStack.mjs';
+import { createHindsightClient } from '../src/hindsightClient.js';
+import { MEMORY_LIMITS } from '../src/memory.js';
 
 const skip = realSkipReason('full') || false;
 
@@ -79,4 +81,39 @@ test('real slim stack: remote embeddings + rrf start healthy and recall', { skip
   const recalled = await hindsightApi(conn, 'POST', `/v1/default/banks/${bank}/memories/recall`, { query: 'Where is the teal umbrella?' });
   assert.equal(recalled.status, 200, recalled.text);
   assert.match(JSON.stringify(recalled.json), /teal umbrella/);
+});
+
+/** Start the full image with an external reranker, retain one memory and recall it as the plugin does. */
+async function recallThroughReranker(t, reranker, key) {
+  const { app, prefix } = await bootRealStack(t, { settings: { reranker }, secrets: { rerankerApiKey: key } });
+  await app.supervisor.ensureRunning();
+  assert.equal(app.supervisor.status().state, 'ready', JSON.stringify(app.supervisor.status().error));
+  const conn = app.supervisor.connection();
+  const bank = `rerank-${prefix.slice(-6)}`;
+  assert.equal((await hindsightApi(conn, 'PUT', `/v1/default/banks/${bank}`, {})).status, 200);
+  assert.equal((await hindsightApi(conn, 'POST', `/v1/default/banks/${bank}/memories`, { items: [{ content: 'The reranker test left a yellow kayak under the bridge.' }] })).status, 200);
+  const client = createHindsightClient({ connection: () => app.supervisor.connection() });
+  const recalled = await client.recall(bank, 'Where is the yellow kayak?', { signal: AbortSignal.timeout(MEMORY_LIMITS.recallDeadlineMs) });
+  assert.match(JSON.stringify(recalled.results), /yellow kayak/);
+  return recalled;
+}
+
+// Needs no key: nothing answers this URL inside the container.
+test('real stack: an unreachable external reranker falls back to rrf, and the recall says so', { skip, timeout: 15 * 60_000 }, async (t) => {
+  const recalled = await recallThroughReranker(t, { provider: 'cohere', model: 'rerank-v3.5', baseUrl: 'http://127.0.0.1:9/rerank' }, 'not-a-real-key');
+  assert.equal(recalled.rerankerFellBack, true);
+});
+
+// Needs a real reranker key: CODE_HINDSIGHT_TEST_RERANKER_KEY, a Cohere key unless
+// CODE_HINDSIGHT_TEST_RERANKER_PROVIDER (with _MODEL, _BASE_URL) says otherwise.
+const rerankKey = process.env.CODE_HINDSIGHT_TEST_RERANKER_KEY;
+const keyedSkip = skip || (!rerankKey && 'set CODE_HINDSIGHT_TEST_RERANKER_KEY (a Cohere key) to score with a real reranker') || false;
+
+test('real stack: a working external reranker scores the recall', { skip: keyedSkip, timeout: 15 * 60_000 }, async (t) => {
+  const recalled = await recallThroughReranker(t, {
+    provider: process.env.CODE_HINDSIGHT_TEST_RERANKER_PROVIDER || 'cohere',
+    model: process.env.CODE_HINDSIGHT_TEST_RERANKER_MODEL || 'rerank-v3.5',
+    baseUrl: process.env.CODE_HINDSIGHT_TEST_RERANKER_BASE_URL || null,
+  }, rerankKey);
+  assert.equal(recalled.rerankerFellBack, false);
 });

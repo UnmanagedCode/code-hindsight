@@ -5,6 +5,8 @@
 // the new tag (UPSTREAM_TAG), re-read the models' `device:` start lines (`src/gpuCheck.js`), re-check
 // whether the GPU API still needs TORCH_DISABLE_NATIVE_JIT (`apiSpec` in src/containerSpec.js), check a CUDA torch
 // wheel of the new base torch version exists under `GPU_TORCH_INDEX`, and rebuild the GPU image.
+// For the external rerankers: re-check the `HINDSIGHT_API_RERANKER_*` names and timeouts
+// (`src/containerSpec.js`) and what `trace.reranker_provider` reports (`src/hindsightClient.js`).
 //
 // Images are pinned by tag, never by digest: the tag is the pin.
 
