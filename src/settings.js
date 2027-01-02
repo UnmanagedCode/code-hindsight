@@ -4,6 +4,7 @@
 import path from 'node:path';
 import crypto from 'node:crypto';
 import { VARIANTS } from './pins.js';
+import { CATALOG } from './errors.js';
 import { readJsonFile, writePrivateFileAtomic } from './fsPrivate.js';
 
 /** Where the local embedding and reranker models run: `gpu` runs the API from the CUDA image with the host's NVIDIA GPUs. */
@@ -113,7 +114,7 @@ export function validateSettings(input, has = {}) {
   if (remote?.model && !nonEmpty(r.model)) err('reranker.model', 'is required');
   if (remote?.baseUrl === 'required' && r.baseUrl === null) err('reranker.baseUrl', 'is required');
   if (r.baseUrl !== null && !isHttpUrl(r.baseUrl)) err('reranker.baseUrl', 'must be an http(s) URL, or empty');
-  if (remote?.key && !has.rerankerApiKey) err('reranker.key', 'this reranker needs its own API key', 'RERANKER_NEEDS_KEY');
+  if (remote?.key && !has.rerankerApiKey) err('reranker.key', CATALOG.RERANKER_NEEDS_KEY.message(), 'RERANKER_NEEDS_KEY');
 
   // Without a key of its own, Hindsight falls back to the LLM key for remote embeddings.
   if (e.provider !== 'local' && !has.embeddingsApiKey) err('embeddings.key', 'remote embeddings need their own API key', 'EMBEDDINGS_NEEDS_KEY');

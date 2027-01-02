@@ -17,12 +17,12 @@ const forEachKey = <T,>(value: T) => Object.fromEntries(KEY_NAMES.map((k) => [k,
 const RERANKER_LABELS: Record<string, string> = {
   local: 'local (full image only)',
   rrf: 'rrf (no model)',
-  cohere: 'cohere (Cohere or a compatible endpoint)',
+  cohere: 'cohere (Cohere or compatible)',
   'litellm-sdk': 'litellm-sdk (Voyage, Together AI, …)',
   tei: 'tei (self-hosted)',
 };
 const RERANKER_MODEL_HINTS: Record<string, string> = {
-  'litellm-sdk': '<service>/<model>, e.g. voyage/rerank-2.5. Changing the service removes the stored key.',
+  'litellm-sdk': '<service>/<model>, e.g. voyage/rerank-2.5. After changing the service, enter the key again.',
 };
 const RERANKER_URL_HINTS: Record<string, string> = {
   cohere: 'Empty = Cohere. Otherwise the full rerank URL, e.g. https://api.jina.ai/v1/rerank. Voyage needs litellm-sdk.',
@@ -42,9 +42,9 @@ function Field({ id, label, error, hint, children }: { id: string; label: string
 }
 
 /** A write-only key: never shown, only replaced or cleared. */
-function KeyField({ id, label, isSet, value, clear, onValue, onClear, error }: { id: string; label: string; isSet: boolean; value: string; clear: boolean; onValue: (v: string) => void; onClear: (c: boolean) => void; error?: FieldError }) {
+function KeyField({ id, label, isSet, value, clear, onValue, onClear, error, onChange = 'Changing the provider or URL removes it unless you enter it again.' }: { id: string; label: string; isSet: boolean; value: string; clear: boolean; onValue: (v: string) => void; onClear: (c: boolean) => void; error?: FieldError; /** What a changed endpoint means for the stored key. */ onChange?: string }) {
   return (
-    <Field id={id} label={label} error={error} hint={isSet ? 'A key is stored. Type a new one to replace it. Changing the provider or URL removes it unless you enter it again.' : 'No key stored.'}>
+    <Field id={id} label={label} error={error} hint={isSet ? `A key is stored. Type a new one to replace it. ${onChange}` : 'No key stored.'}>
       <Input id={id} type="password" autoComplete="off" value={value} placeholder={isSet ? '••••••••' : ''} onChange={(e) => onValue(e.target.value)} />
       {isSet && (
         <label className="flex items-center gap-2 text-xs">
@@ -316,7 +316,7 @@ export function Settings({ onSaved, onApply, busy }: { onSaved: () => void; onAp
                 <Input id="reranker.baseUrl" value={form.reranker.baseUrl ?? ''} onChange={(e) => set('reranker', { baseUrl: nul(e.target.value) })} />
               </Field>
               {reranker.key && (
-                <KeyField id="reranker.key" label="Reranker API key" error={err('reranker.key')} isSet={view.secrets.rerankerApiKey} value={keys.rerankerApiKey} clear={clear.rerankerApiKey}
+                <KeyField id="reranker.key" label="Reranker API key" error={err('reranker.key')} onChange="After changing the provider, URL or litellm-sdk service, enter the key again." isSet={view.secrets.rerankerApiKey} value={keys.rerankerApiKey} clear={clear.rerankerApiKey}
                   onValue={(v) => setKeys({ ...keys, rerankerApiKey: v })} onClear={(c) => setClear({ ...clear, rerankerApiKey: c })} />
               )}
             </>

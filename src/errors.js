@@ -171,7 +171,7 @@ export const CATALOG = Object.freeze({
   },
   RERANKER_NEEDS_KEY: {
     title: 'The reranker needs its own key',
-    message: () => 'Set a reranker API key. For a server that checks none, enter any value.',
+    message: () => 'Enter the reranker API key (again after changing the provider, URL or litellm-sdk service). For a server that checks none, enter any value.',
     action: ACTIONS.settings, status: 400,
   },
   SETTINGS_INVALID: {
@@ -208,7 +208,8 @@ export const CATALOG = Object.freeze({
   NO_RECALL_SCOPE: { title: 'No scope allows recall', message: () => 'No enabled memory scope grants recall to this session (project, kind and stage are matched against Memory → scopes).', action: null, status: 403 },
   HINDSIGHT_NOT_READY: { title: 'Hindsight is not ready', message: () => 'Hindsight is not running, so this turn has no memory. Open Status to start it.', action: ACTIONS.start, status: 503 },
   RECALL_FAILED: { title: 'Recall failed', message: (p) => `Recall from bank ${s(p.bank)} failed: ${s(p.detail)}`, action: null, status: 502 },
-  RERANKER_FALLBACK: { title: 'The external reranker did not score a recall', message: (p) => `The external reranker did not score the results from ${s(p.banks?.join(', '))}, so they are in rrf order. Check its key, model and URL; the API container's log gives the reason ("Reranker member").`, action: null, status: 502 },
+  // The bank names come last: Activity cuts a long message, and only they may be lost.
+  RERANKER_FALLBACK: { title: 'The external reranker did not score a recall', message: (p) => `The external reranker did not score some results, so they are in rrf order. Check its key, model and URL; the API container's log gives the reason ("Reranker member"). Banks: ${s(p.banks?.join(', '))}`, action: null, status: 502 },
   RETAIN_FAILED: { title: 'Retain failed', message: (p) => `Retaining into bank ${s(p.bank)} failed: ${s(p.detail)}; ${p.origin === 'backfill' ? 'importing again resumes where this stopped' : 'the turns are resent with the next turn'}.`, action: null, status: 502 },
   CURSOR_INVALID: { title: 'Retain progress was unreadable and was reset', message: (p) => (p.file ? 'memory/cursors.json could not be read as a whole; it was moved aside to memory/cursors.json.corrupt and retain progress starts fresh (the next retain of each session starts from its last exchange, without backfilling).' : 'The stored retain progress of this session had an unexpected shape and was discarded; the next retain starts from the last exchange, without backfilling.'), action: null, status: 500 },
   RETAIN_FUTURE: { title: 'A Stop was refused: its turns are stamped in the future', message: () => 'The transcript tail of a Stop carried a timestamp beyond the clock-skew allowance ahead of this machine\'s clock, so it was not recorded (it would have made later Stops look old). Nothing was sent for it.', action: null, status: 409 },

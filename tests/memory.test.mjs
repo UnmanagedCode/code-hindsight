@@ -12,7 +12,7 @@ import { createScopesStore, validateScopes } from '../src/scopes.js';
 import { createCcClient, WORKSPACES_TTL_MS } from '../src/ccSession.js';
 import { createHindsightClient } from '../src/hindsightClient.js';
 import { createRetainCursors } from '../src/retainCursor.js';
-import { createActivityLog } from '../src/activity.js';
+import { createActivityLog, ACTIVITY_LIMITS } from '../src/activity.js';
 import { createMemory, MEMORY_LIMITS } from '../src/memory.js';
 
 const S = 's1';
@@ -769,10 +769,23 @@ test('a reranker fallback logs one ok entry naming only the affected banks, on t
   const entries = summaries(x.activity);
   assert.deepEqual(entries.map((e) => [e.event, e.code, e.count]), [['recall', 'RERANKER_FALLBACK', 2], ['mcp-recall', 'RERANKER_FALLBACK', 2]]);
   for (const e of entries) {
-    assert.match(e.message, /from fell,/);
-    assert.doesNotMatch(e.message, /scored,/);
+    assert.match(e.message, /Banks: fell$/);
   }
   assert.deepEqual(errors(x.activity), []);
+});
+
+test('long bank names cut only the end of the reranker warning: the log hint survives the message cap', async (t) => {
+  const names = ['a', 'b'].map((c) => c.repeat(100));
+  const x = await setup(t, { scopes: names.map((bank, i) => scope({ name: `s${i}`, bank, actions: ['recall'] })) });
+  x.state.externalReranker = true;
+  for (const bank of names) {
+    x.hs.bank(bank, [{ id: bank[0], text: `a note in ${bank[0]}` }]);
+    x.hs.rerankers[bank] = 'rrf';
+  }
+  await recall(x.memory, S, 'q');
+  const [e] = summaries(x.activity);
+  assert.equal(e.message.length, ACTIVITY_LIMITS.messageMax, 'cut at the cap');
+  assert.match(e.message, /"Reranker member"\)\. Banks: a{100}, b/);
 });
 
 test('no reranker warning when it scored, when the trace names none, or when there are no results', async (t) => {
