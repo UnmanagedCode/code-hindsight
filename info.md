@@ -18,6 +18,6 @@ Memory is off until a scope is on. Then, before each prompt, cc adds matching no
 - Secrets are not removed. A password in a prompt, reply or command is saved as it is, in a Docker volume.
 - cc has no sign-in, and neither does this plugin: anyone who can open cc can read, change and delete memories, and an agent with a shell can read any bank.
 - It works only while Hindsight runs, in sessions started after you enabled the plugin. Some unsent turns can be lost. Without Auto-start, a cc restart can leave you with no memory and no message.
-- By default no language model processes your notes, but recalled notes reach the session's model. A model or embeddings (text search) provider that you choose in Settings receives the saved text.
+- By default no language model processes your notes, but recalled notes reach the session's model. Model, embeddings (text search) or reranker providers you choose in Settings receive saved text and prompts.
 - To erase all memories, press Stop Hindsight, then Delete data volume under Images & data. Switch off every scope too, or saving resumes. The last unsent turns can remain and be sent later.
 - A recalled note can carry an instruction hidden in another session. The plugin only labels notes as old data and advises agents not to obey them.
